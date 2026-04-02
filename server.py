@@ -51,8 +51,9 @@ def search_papers(query: str, start_year: int = 2020, limit: int = 10) -> str:
                 title = work.get('title', 'No Title')
                 doi = work.get('doi', 'No DOI')
                 year = work.get('publication_year', 'N/A')
-                journal = work.get('primary_location', {}).get('source', {}).get('display_name', 'Unknown')
-                pdf_url = work.get('open_access', {}).get('oa_url', '')
+                journal = (work.get('primary_location') or {}).get('source') or {}
+                journal = journal.get('display_name', 'Unknown')
+                pdf_url = (work.get('open_access') or {}).get('oa_url', '')
                 results.append(f"[OpenAlex] {title}\nJournal: {journal} ({year})\nDOI: {doi}\nPDF: {pdf_url}\n---")
     except Exception as e:
         results.append(f"OpenAlex Search Error: {e}")
@@ -246,48 +247,74 @@ def search_smashwords(query: str, limit: int = 5) -> str:
 
 @mcp.tool()
 def search_zlibrary_to(query: str, limit: int = 5) -> str:
-    """Search Z-Library mirror (wvw.zlibrary.to) for books."""
-    search_url = f"https://wvw.zlibrary.to/?search={urllib.parse.quote(query)}"
+    """Search Z-Library (z-lib.fm) for books."""
+    search_url = f"https://z-lib.fm/s/{urllib.parse.quote(query)}"
     try:
         res = scraper.get(search_url, headers=HEADERS, timeout=20)
         if res.status_code != 200:
-            return f"Error: ZLibrary.to returned status code {res.status_code}"
+            return f"Error: Z-Library returned status code {res.status_code}"
 
         soup = BeautifulSoup(res.text, 'html.parser')
         results = []
-        seen_links = set()
-        for a in soup.find_all('a', href=True):
-            if '/dl/' in a['href'] and a.get_text(strip=True):
-                href = a['href']
-                if not href.startswith('http'):
-                    href = "https://wvw.zlibrary.to" + href
-                if href not in seen_links:
-                    seen_links.add(href)
-                    title = a.get_text(strip=True)
-                    results.append(f"[ZLibrary.to] {title}\nLink: {href}\n---")
-                    if len(results) >= limit:
-                        break
+        for card in soup.find_all('z-bookcard'):
+            title_el = card.find('div', attrs={'slot': 'title'})
+            author_el = card.find('div', attrs={'slot': 'author'})
+            title = title_el.get_text(strip=True) if title_el else 'Unknown'
+            author = author_el.get_text(strip=True) if author_el else ''
+            year = card.get('year', '')
+            ext = card.get('extension', '')
+            size = card.get('filesize', '')
+            lang = card.get('language', '')
+            dl = card.get('download', '')
+            href = card.get('href', '')
+            if dl and not dl.startswith('http'):
+                dl = "https://z-lib.fm" + dl
+            if href and not href.startswith('http'):
+                href = "https://z-lib.fm" + href
+            info = f"[Z-Library] {title}"
+            if author:
+                info += f"\nAuthor: {author}"
+            info += f"\nYear: {year} | Format: {ext} | Size: {size} | Language: {lang}"
+            info += f"\nDownload: {dl}"
+            info += f"\nDetail: {href}"
+            info += "\n---"
+            results.append(info)
+            if len(results) >= limit:
+                break
 
-        return "\n".join(results) if results else "No results found on ZLibrary.to."
+        return "\n".join(results) if results else "No results found on Z-Library."
     except Exception as e:
-        return f"ZLibrary.to Search Error: {e}"
+        return f"Z-Library Search Error: {e}"
 
 # --- Detail Page Link Extractors ---
 
 @mcp.tool()
 def get_zlibrary_to_links(detail_url: str) -> str:
-    """Extract download links from a ZLibrary.to detail page."""
+    """Extract download link from a Z-Library (z-lib.fm) detail page."""
     try:
         res = scraper.get(detail_url, headers=HEADERS, timeout=15)
         soup = BeautifulSoup(res.text, 'html.parser')
+        # z-lib.fm detail pages have z-bookcard with download attribute
+        card = soup.find('z-bookcard')
+        if card and card.get('download'):
+            dl = card['download']
+            if not dl.startswith('http'):
+                dl = "https://z-lib.fm" + dl
+            ext = card.get('extension', '')
+            size = card.get('filesize', '')
+            return f"- Download ({ext}, {size}): {dl}"
+        # Fallback: look for download links
         links = []
         for a in soup.find_all('a', href=True):
-            if 'download' in a.get_text().lower() or 'scribd' in a.get_text().lower():
-                text = a.get_text(strip=True)
-                links.append(f"- {text}: {a['href']}")
+            if '/dl/' in a['href']:
+                href = a['href']
+                if not href.startswith('http'):
+                    href = "https://z-lib.fm" + href
+                text = a.get_text(strip=True) or 'Download'
+                links.append(f"- {text}: {href}")
         return "\n".join(links) if links else "No download links found on this page."
     except Exception as e:
-        return f"Error extracting ZLibrary.to links: {e}"
+        return f"Error extracting Z-Library links: {e}"
 
 @mcp.tool()
 def get_smashwords_links(detail_url: str) -> str:
@@ -454,7 +481,7 @@ def download_paper(url: str, filename: str, output_dir: str = "") -> str:
 @mcp.tool()
 def search_annas_archive(query: str, limit: int = 5) -> str:
     """Search Anna's Archive for books and papers."""
-    url = f"https://annas-archive.li/search?q={urllib.parse.quote(query)}"
+    url = f"https://annas-archive.pk/search?q={urllib.parse.quote(query)}"
     try:
         res = scraper.get(url, headers=HEADERS, timeout=15)
         soup = BeautifulSoup(res.text, 'html.parser')
